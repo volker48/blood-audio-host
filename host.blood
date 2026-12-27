@@ -1,0 +1,86 @@
+namespace audio_host
+
+@derive(Copy, Eq)
+pub enum AudioError {
+    InvalidGain
+    InvalidPitch
+    InvalidPan
+    InvalidFade
+}
+
+/// Caller-owned recording state for deterministic headless audio tests (no OS locks on WASM).
+pub struct AudioState {
+    pub master_gain: f32
+    pub active_music: Option<ClipId>
+    pub submitted_frames: u64
+    priv log: Vec<AudioCmd>
+}
+
+pub fn AudioState.new() -> AudioState {
+    AudioState {
+        master_gain: 1.0
+        active_music: .None
+        submitted_frames: 0
+        log: []
+    }
+}
+
+pub fn AudioState.recorded(s: AudioState) -> [AudioCmd] {
+    s.log.view_of()
+}
+
+pub fn AudioState.clear_log(mut s: AudioState) {
+    s.log.clear()
+}
+
+pub service AudioHost {
+    fn submit(mut state: AudioState, q: AudioQueue) -> u32 fails { AudioError }
+}
+
+priv fn validate_cmd(c: AudioCmd) fails { AudioError } {
+    match c {
+        .PlayOneShot(o) => {
+            if !std.f32.is_finite(o.gain) || o.gain < 0.0 || o.gain > 4.0 { fail .InvalidGain }
+            if !std.f32.is_finite(o.pitch) || o.pitch <= 0.0 || o.pitch > 4.0 { fail .InvalidPitch }
+            if !std.f32.is_finite(o.pan) || o.pan < -1.0 || o.pan > 1.0 { fail .InvalidPan }
+        }
+        .SetMusic(m) => {
+            if !std.f32.is_finite(m.gain) || m.gain < 0.0 || m.gain > 2.0 { fail .InvalidGain }
+            if !std.f32.is_finite(m.fade_secs) || m.fade_secs < 0.0 { fail .InvalidFade }
+        }
+        .StopMusic(fade) => {
+            if !std.f32.is_finite(fade) || fade < 0.0 { fail .InvalidFade }
+        }
+        .SetMasterGain(g) => {
+            if !std.f32.is_finite(g) || g < 0.0 || g > 2.0 { fail .InvalidGain }
+        }
+    }
+}
+
+/// Deterministic headless audio host for tests and CI.
+pub layer RecordingAudioHost: AudioHost {
+    fn submit(mut state: AudioState, q: AudioQueue) -> u32 fails { AudioError } {
+        let cmds = q.commands()
+        for i in 0..cmds.len() {
+            validate_cmd(cmds[i])?
+        }
+        for i in 0..cmds.len() {
+            let c = cmds[i]
+            match c {
+                .SetMusic(m) => { state.active_music = .Some(m.track) }
+                .StopMusic(_) => { state.active_music = .None }
+                .SetMasterGain(g) => { state.master_gain = g }
+                .PlayOneShot(_) => {}
+            }
+            state.log.push(c)
+        }
+        state.submitted_frames += 1
+        cmds.len().to_u32()
+    }
+}
+
+/// Check numeric parameters of a well-formed command. The tag must already be valid.
+@export("audio_command_valid") pub fn command_valid(command: AudioCmd) -> bool {
+    let result = try validate_cmd(command)
+    result.is_ok()
+}

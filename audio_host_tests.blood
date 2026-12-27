@@ -1,0 +1,68 @@
+namespace audio_host
+
+test "audio_abi_sizes" {
+    assert(std.mem.size_of<ClipId>() == 4)
+    assert(command_size() == 20)
+    assert(std.mem.size_of<OneShot>() == 16)
+    assert(std.mem.size_of<MusicCue>() == 12)
+    assert(std.mem.size_of<AudioCmd>() == 20)
+}
+
+test "recording_audio_host_lifecycle" {
+    provide { RecordingAudioHost } {
+        let state = AudioState.new()
+        let q = AudioQueue.with_capacity(8)
+        q.set_master_gain(0.8)
+        q.set_music(ClipId { id: 4294967295 }, 0.5, 1.2)
+        q.play(ClipId { id: 0 }, 1.0, 1.05, -0.2)
+
+        let n = try AudioHost.submit(mut state, q)
+        assert(n is .Ok(3))
+        assert(state.submitted_frames == 1)
+        assert((state.master_gain - 0.8).abs() < 0.0001)
+        assert(state.active_music == .Some(ClipId { id: 4294967295 }))
+        assert(state.recorded().len() == 3)
+
+        q.reset()
+        q.stop_music(0.5)
+        let n2 = try AudioHost.submit(mut state, q)
+        assert(n2 is .Ok(1))
+        assert(state.active_music is .None)
+    }
+}
+
+test "audio_validation_rejects_bad_params" {
+    provide { RecordingAudioHost } {
+        let state = AudioState.new()
+        let q = AudioQueue.new()
+        q.play(ClipId { id: 42 }, -1.0, 1.0, 0.0)
+        let r = try AudioHost.submit(mut state, q)
+        assert(r is .Err(.InvalidGain))
+
+        q.reset()
+        q.play(ClipId { id: 42 }, 1.0, 0.0, 0.0)
+        let r2 = try AudioHost.submit(mut state, q)
+        assert(r2 is .Err(.InvalidPitch))
+
+        q.reset()
+        q.play(ClipId { id: 42 }, 1.0, 1.0, 2.0)
+        let r3 = try AudioHost.submit(mut state, q)
+        assert(r3 is .Err(.InvalidPan))
+    }
+}
+
+test "invalid_fade_rejects_whole_frame" {
+    provide { RecordingAudioHost } {
+        let state = AudioState.new()
+        let q = AudioQueue.new()
+        q.set_master_gain(0.0)
+        q.stop_music(-1.0)
+        assert(command_valid(q.commands()[0]))
+        assert(!command_valid(q.commands()[1]))
+        let result = try AudioHost.submit(mut state, q)
+        assert(result is .Err(.InvalidFade))
+        assert(state.master_gain == 1.0)
+        assert(state.submitted_frames == 0)
+        assert(state.recorded().is_empty())
+    }
+}

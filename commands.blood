@@ -1,0 +1,71 @@
+namespace audio_host
+
+/// Application-defined identifier shared by effects and music.
+@repr(C) @derive(Copy, Eq)
+pub struct ClipId { pub id: u32 }
+
+/// Parameters for a one-shot sound effect (16 bytes, C-ABI compatible).
+@repr(C) @derive(Copy, Eq)
+pub struct OneShot {
+    pub sound: ClipId
+    pub gain: f32
+    pub pitch: f32
+    pub pan: f32
+}
+
+/// Parameters for crossfading background music (12 bytes, C-ABI compatible).
+@repr(C) @derive(Copy, Eq)
+pub struct MusicCue {
+    pub track: ClipId
+    pub gain: f32
+    pub fade_secs: f32
+}
+
+/// Flat C-ABI audio command emitted per frame for Web Audio or Apple AVAudioPlayer hosts.
+@repr(C, u32) @derive(Copy, Eq)
+pub enum AudioCmd {
+    PlayOneShot(OneShot)
+    SetMusic(MusicCue)
+    StopMusic(f32)
+    SetMasterGain(f32)
+}
+
+/// Reusable per-frame audio command buffer (allocations survive `reset`).
+pub struct AudioQueue {
+    priv cmds: Vec<AudioCmd>
+}
+
+pub fn AudioQueue.new() -> AudioQueue {
+    AudioQueue { cmds: [] }
+}
+
+pub fn AudioQueue.with_capacity(cap: u64) -> AudioQueue {
+    AudioQueue { cmds: Vec.with_capacity(cap) }
+}
+
+pub fn AudioQueue.reset(mut q: AudioQueue) {
+    q.cmds.clear()
+}
+
+pub fn AudioQueue.commands(q: AudioQueue) -> [AudioCmd] {
+    q.cmds.view_of()
+}
+
+pub fn AudioQueue.play(mut q: AudioQueue, sound: ClipId, gain: f32, pitch: f32, pan: f32) {
+    q.cmds.push(.PlayOneShot(OneShot { sound: sound, gain: gain, pitch: pitch, pan: pan }))
+}
+
+pub fn AudioQueue.set_music(mut q: AudioQueue, track: ClipId, gain: f32, fade_secs: f32) {
+    q.cmds.push(.SetMusic(MusicCue { track: track, gain: gain, fade_secs: fade_secs }))
+}
+
+pub fn AudioQueue.stop_music(mut q: AudioQueue, fade_secs: f32) {
+    q.cmds.push(.StopMusic(fade_secs))
+}
+
+pub fn AudioQueue.set_master_gain(mut q: AudioQueue, gain: f32) {
+    q.cmds.push(.SetMasterGain(gain))
+}
+
+/// Byte stride of adjacent commands in a host buffer.
+@export("audio_command_size") pub fn command_size() -> u32 { std.mem.size_of<AudioCmd>().to_u32() }
